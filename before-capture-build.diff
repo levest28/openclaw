@@ -1,0 +1,61 @@
+diff --git a/apps/macos/Sources/OpenClaw/AppActivation.swift b/apps/macos/Sources/OpenClaw/AppActivation.swift
+index 648cb4cfc..feb66ee75 100644
+--- a/apps/macos/Sources/OpenClaw/AppActivation.swift
++++ b/apps/macos/Sources/OpenClaw/AppActivation.swift
+@@ -143,7 +143,7 @@ final class AppActivation {
+     {
+         if self.allowsActivation, window == nil {
+             let source = UUID()
+-            alert.window.sharingType = .none
++            alert.window.sharingType = .readOnly
+             ApprovalPromptState.shared.setPending(alert.buttons.count > 1, source: source)
+             defer { ApprovalPromptState.shared.setPending(false, source: source) }
+             completion(alert.runModal())
+diff --git a/apps/macos/Sources/OpenClaw/DashboardAlertPresenter.swift b/apps/macos/Sources/OpenClaw/DashboardAlertPresenter.swift
+index 7b508e3dc..3f26ba847 100644
+--- a/apps/macos/Sources/OpenClaw/DashboardAlertPresenter.swift
++++ b/apps/macos/Sources/OpenClaw/DashboardAlertPresenter.swift
+@@ -79,7 +79,7 @@ final class DashboardAlertPresenter {
+         }
+ 
+         let id = UUID()
+-        alert.window.sharingType = .none
++        alert.window.sharingType = .readOnly
+         ApprovalPromptState.shared.setPending(alert.buttons.count > 1, source: id)
+         let pending = PendingAlert(alert: alert) { [weak self] response in
+             self?.pending.removeValue(forKey: id)
+@@ -100,7 +100,7 @@ final class DashboardAlertPresenter {
+             backing: .buffered,
+             defer: false)
+         panel.title = "OpenClaw"
+-        panel.sharingType = .none
++        panel.sharingType = .readOnly
+         panel.isReleasedWhenClosed = false
+         panel.isRestorable = false
+         panel.level = .floating
+diff --git a/apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift b/apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift
+index d43f353d0..f2f7c440f 100644
+--- a/apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift
++++ b/apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift
+@@ -179,7 +179,7 @@ enum ExecApprovalsPromptPresenter {
+             backing: .buffered,
+             defer: false)
+         panel.onDismiss = { onDecision(decisions.contains(.deny) ? .deny : nil) }
+-        panel.sharingType = .none
++        panel.sharingType = .readOnly
+         panel.level = .modalPanel
+         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+         panel.title = String(localized: "OpenClaw Command Approval")
+diff --git a/apps/macos/Sources/OpenClaw/PairingApprovalCenter.swift b/apps/macos/Sources/OpenClaw/PairingApprovalCenter.swift
+index c6ed64e1a..46c1ad142 100644
+--- a/apps/macos/Sources/OpenClaw/PairingApprovalCenter.swift
++++ b/apps/macos/Sources/OpenClaw/PairingApprovalCenter.swift
+@@ -299,7 +299,7 @@ final class PairingApprovalPanelController {
+             backing: .buffered,
+             defer: false)
+         panel.title = String(localized: "OpenClaw Pairing Approval")
+-        panel.sharingType = .none
++        panel.sharingType = .readOnly
+         panel.titleVisibility = .hidden
+         panel.titlebarAppearsTransparent = true
+         for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
