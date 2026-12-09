@@ -53,7 +53,8 @@ release_maintenance() {
 }
 
 env_run() {
-  env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="${TMPDIR:-/tmp/}" \
+  # Always backgrounded: exec keeps $! equal to the app's pid instead of a wrapper subshell's.
+  exec env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="${TMPDIR:-/tmp/}" \
     OPENCLAW_PROFILE="$profile" OPENCLAW_STATE_DIR="$state" OPENCLAW_CONFIG_PATH="$state/openclaw.json" \
     "$@"
 }
@@ -126,6 +127,8 @@ if wait_for_window "$child" 90; then
   sleep 1
   echo "[proof] first window after ${elapsed}s: $(window_titles "$child")"
   echo "[proof] window text: $(window_text "$child")"
+  echo "[proof] buttons: $(/usr/bin/osascript -e "tell application \"System Events\" to get name of every button of every window of (first process whose unix id is $child)" 2>/dev/null)"
+  echo "[proof] note: the panel sets sharingType = .none, so screencapture omits it by design; the AX text above is the evidence"
   shot "1-alert"
 else
   echo "[proof] no window within 90s (alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no))"
