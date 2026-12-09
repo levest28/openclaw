@@ -1,0 +1,149 @@
+# Throwaway, fork-only proof for openclaw/openclaw#216453. Lives on a proof branch of
+# levest28/openclaw and never ships with the PR. Runs on a disposable GitHub macOS runner.
+name: pr216453-proof
+
+# workflow_dispatch needs the file on the fork's default branch, so this runs on push to its own
+# proof branch only. Edit the two refs below to re-run against a new head.
+on:
+  push:
+    branches: [proof/pr216453]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr216453-proof
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    if: github.repository == 'levest28/openclaw'
+    runs-on: xcode-27
+    timeout-minutes: 150
+    env:
+      AFTER_REF: 22e6dee574aa8e15a54e1cd2a154a5f833c5fecb
+      BEFORE_REF: e120f84244aace3ed9a6616010b341818a1be7c1
+      NODE_VERSION: "24.22.1"
+      PROOF_OUT: ${{ github.workspace }}/proof-out
+    steps:
+      - name: Checkout proof tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+
+      - name: Checkout after (PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AFTER_REF }}
+          path: after
+          persist-credentials: false
+
+      - name: Checkout before (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openclaw/openclaw
+          ref: ${{ env.BEFORE_REF }}
+          path: before
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable pnpm
+        working-directory: after
+        run: |
+          corepack enable
+          pnpm --version
+
+      - name: Install, build runtime, prepare native assets (after)
+        working-directory: after
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --prefer-offline --config.engine-strict=false
+          pnpm build:ci-artifacts
+          node scripts/prepare-apple-mermaid.mjs
+
+      - name: Native i18n inventory verify (after)
+        working-directory: after
+        run: pnpm native:i18n:verify
+
+      - name: Swift lint and format (after)
+        working-directory: after
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/swift-tools"
+          ./scripts/install-swift-tools.sh "$tools"
+          export PATH="$tools:$PATH"
+          swiftformat --lint --config config/swiftformat \
+            apps/macos/Sources/OpenClaw/ClientCredentialStartup.swift \
+            apps/macos/Sources/OpenClaw/MenuBar.swift \
+            apps/macos/Tests/OpenClawIPCTests/ClientCredentialStartupTests.swift
+          scripts/lint-swift.sh macos 2>&1 | tee "$RUNNER_TEMP/swiftlint.log" || true
+          if grep -E 'ClientCredentialStartup(Tests)?\.swift|MenuBar\.swift' "$RUNNER_TEMP/swiftlint.log" | grep -E 'warning|error'; then
+            echo "SwiftLint findings in touched files" >&2
+            exit 1
+          fi
+
+      - name: Build app and tests (after)
+        working-directory: after
+        run: swift build --package-path apps/macos --build-system native --build-tests
+
+      - name: Native tests - ClientCredentialStartupTests (after)
+        working-directory: after
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROOF_OUT"
+          node scripts/test-macos-native.mts default --package-path apps/macos --build-system native \
+            --skip-build --filter ClientCredentialStartupTests 2>&1 | tee "$PROOF_OUT/after-native-tests.log"
+
+      - name: Install, build runtime, prepare native assets (before)
+        working-directory: before
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --prefer-offline --config.engine-strict=false
+          pnpm build:ci-artifacts
+          node scripts/prepare-apple-mermaid.mjs
+          swift build --package-path apps/macos --build-system native --product OpenClaw
+
+      - name: Stage both apps
+        run: |
+          set -euo pipefail
+          bash tooling/.github/pr216453-proof/stage.sh "$GITHUB_WORKSPACE/after" "$RUNNER_TEMP/after/OpenClaw.app"
+          bash tooling/.github/pr216453-proof/stage.sh "$GITHUB_WORKSPACE/before" "$RUNNER_TEMP/before/OpenClaw.app"
+
+      - name: Drive before (main)
+        continue-on-error: true
+        run: bash tooling/.github/pr216453-proof/drive.sh before "$RUNNER_TEMP/before/OpenClaw.app" "$PROOF_OUT"
+
+      - name: Drive after (PR head)
+        continue-on-error: true
+        run: bash tooling/.github/pr216453-proof/drive.sh after "$RUNNER_TEMP/after/OpenClaw.app" "$PROOF_OUT"
+
+      - name: Record revisions
+        if: always()
+        run: |
+          mkdir -p "$PROOF_OUT"
+          {
+            echo "after=$(git -C after rev-parse HEAD)"
+            echo "before=$(git -C before rev-parse HEAD)"
+            sw_vers
+            xcodebuild -version
+          } > "$PROOF_OUT/revisions.txt"
+
+      - name: Upload proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr216453-proof
+          path: proof-out
+          if-no-files-found: warn
+          retention-days: 14
