@@ -76,6 +76,44 @@ wait_for_window() {
   return 1
 }
 
+reap() {
+  # Isolate scenarios: no instance (or its bundled CLI child) may keep the profile lock.
+  local left
+  left="$(pgrep -fl "$app/Contents" || true)"
+  if [[ -n "$left" ]]; then
+    echo "[proof] leftover processes after $1:"; echo "$left"
+    pkill -TERM -f "$app/Contents" || true; sleep 3; pkill -KILL -f "$app/Contents" || true
+  fi
+  rm -f "/tmp/openclaw-$(id -u)-app-instances/ai.openclaw.mac.profile.$profile.lock"
+}
+quit_app() {
+  local pid="$1"
+  /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1 \
+    || kill -TERM "$pid" 2>/dev/null
+  for ((i = 0; i < 20; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null
+  wait "$pid"; echo "[proof] app $pid exit=$?"
+}
+
+# Scenario 0: an ordinary first launch prepares this profile's credentials, as on an installed Mac.
+echo "[proof] scenario=initialize start=$(date -u +%FT%TZ)"
+env_run "$exe" --attach-only > "$out/$label-init.stdout" 2> "$out/$label-init.stderr" &
+child=$!
+for ((i = 0; i < 360; i++)); do
+  [[ -S "$state/mac-control.sock" ]] && break
+  kill -0 "$child" 2>/dev/null || break
+  sleep 0.5
+done
+if [[ -S "$state/mac-control.sock" ]]; then
+  echo "[proof] initialized: credentials admitted, control socket listening"
+else
+  echo "[proof] initialization did not admit credentials (alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no))"
+  shot "0-init-failed"
+fi
+quit_app "$child"
+reap initialize
+ls -la "$state" "$state/client" 2>/dev/null | sed 's/^/[proof] state: /'
+
 hold_maintenance
 
 # Scenario 1: interactive launch while maintenance outlasts the bounded wait.
@@ -91,6 +129,8 @@ if wait_for_window "$child" 90; then
   shot "1-alert"
 else
   echo "[proof] no window within 90s (alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no))"
+  echo "[proof] process tree under the app:"
+  pgrep -fl "$app/Contents" | sed 's/^/[proof]   /'
   shot "1-no-alert"
 fi
 
@@ -109,8 +149,8 @@ if [[ "$label" == "after" ]]; then
     echo "[proof] Retry did not admit startup within 30s"
   fi
   shot "2-after-retry"
-  kill -TERM "$child" 2>/dev/null
-  wait "$child"; echo "[proof] interactive app exit=$?"
+  quit_app "$child"
+  reap retry
 
   # Scenario 3: external Quit (AppKit terminate) while the maintenance panel is open.
   hold_maintenance
@@ -127,8 +167,10 @@ if [[ "$label" == "after" ]]; then
     echo "[proof] external Quit with panel open: exit=$code after ${quit_elapsed}s (cleanup deadline 2.0s, SIGTERM failsafe 3.0s)"
   else
     echo "[proof] no panel for quit scenario"
-    kill -TERM "$child" 2>/dev/null; wait "$child"
+    shot "3-no-panel"
+    quit_app "$child"
   fi
+  reap quit
   release_maintenance
   hold_maintenance
 fi
@@ -139,9 +181,11 @@ if [[ "$label" == "before" ]]; then
   if kill -0 "$child" 2>/dev/null; then
     osascript -e "tell application \"System Events\" to click button 1 of first window of (first process whose unix id is $child)" >/dev/null 2>&1
     sleep 2
-    kill -TERM "$child" 2>/dev/null
+    quit_app "$child"
+  else
+    wait "$child"; echo "[proof] before app exited on its own: exit=$?"
   fi
-  wait "$child"; echo "[proof] before app exit=$?"
+  reap before
 fi
 
 # Scenario 4: --no-activate background launch with the wait expired.
@@ -154,10 +198,13 @@ if kill -0 "$child" 2>/dev/null; then
   kill -TERM "$child"
 fi
 wait "$child"; echo "[proof] --no-activate exit=$?"
+reap no-activate
 echo "[proof] --no-activate stderr (credential lines):"
 grep -i 'credential\|maintenance\|reopen' "$out/$label-noactivate.stderr" || echo "(none)"
 
 release_maintenance
+/usr/bin/log show --last 15m --style compact --predicate 'subsystem == "ai.openclaw"' > "$out/$label-unified.log" 2>&1 || true
+grep -iE 'credential|maintenance|busy' "$out/$label-unified.log" | tail -40 | sed 's/^/[proof] log: /'
 defaults delete "$suite" >/dev/null 2>&1 || true
 rm -rf "$state"
 echo "[proof] done label=$label"
