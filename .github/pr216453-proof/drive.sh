@@ -77,6 +77,28 @@ wait_for_window() {
   return 1
 }
 
+ax() {
+  # ax <pid> dump | ax <pid> press <label>; SwiftUI exposes labels via AXTitle/AXDescription, not "name".
+  /usr/bin/osascript -l JavaScript - "$@" <<'JXA'
+function run(argv) {
+  const se = Application("System Events");
+  const proc = se.processes.whose({ unixId: Number(argv[0]) })[0];
+  const label = (e) => { for (const a of ["AXTitle", "AXDescription", "AXValue"]) { try { const v = e.attributes.byName(a).value(); if (v) return String(v); } catch (_) {} } return ""; };
+  const out = [];
+  for (const w of proc.windows()) {
+    for (const e of w.entireContents()) {
+      let role = ""; try { role = e.role(); } catch (_) {}
+      const text = label(e);
+      if (argv[1] === "press" && role === "AXButton" && text === argv[2]) { e.actions.byName("AXPress").perform(); return "pressed " + text; }
+      if (text && (role === "AXStaticText" || role === "AXButton")) out.push(role.replace("AX", "") + ": " + text);
+    }
+  }
+  return argv[1] === "press" ? "no button " + argv[2] : out.join(" | ");
+}
+JXA
+}
+now() { /usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+
 reap() {
   # Isolate scenarios: no instance (or its bundled CLI child) may keep the profile lock.
   local left
@@ -126,8 +148,7 @@ if wait_for_window "$child" 90; then
   elapsed=$((SECONDS - started))
   sleep 1
   echo "[proof] first window after ${elapsed}s: $(window_titles "$child")"
-  echo "[proof] window text: $(window_text "$child")"
-  echo "[proof] buttons: $(/usr/bin/osascript -e "tell application \"System Events\" to get name of every button of every window of (first process whose unix id is $child)" 2>/dev/null)"
+  echo "[proof] panel contents: $(ax "$child" dump 2>&1)"
   echo "[proof] note: the panel sets sharingType = .none, so screencapture omits it by design; the AX text above is the evidence"
   shot "1-alert"
 else
@@ -140,8 +161,7 @@ fi
 if [[ "$label" == "after" ]]; then
   # Scenario 2: Retry while maintenance is still held keeps waiting, then Retry after release admits.
   release_maintenance
-  /usr/bin/osascript -e "tell application \"System Events\" to click button \"Retry\" of first window of (first process whose unix id is $child)" \
-    && echo "[proof] clicked Retry after release"
+  echo "[proof] Retry: $(ax "$child" press Retry 2>&1)"
   for ((i = 0; i < 60; i++)); do
     [[ -S "$state/mac-control.sock" ]] && break
     sleep 0.5
@@ -160,13 +180,14 @@ if [[ "$label" == "after" ]]; then
   env_run "$exe" --attach-only > "$out/$label-quit.stdout" 2> "$out/$label-quit.stderr" &
   child=$!
   if wait_for_window "$child" 90; then
-    shot "3-alert-before-quit"
-    quit_started=$(/usr/bin/python3 -c 'import time; print(time.monotonic())')
+    sleep 1
+    echo "[proof] panel open before Quit: $(ax "$child" dump 2>&1)"
+    quit_started=$(now)
     # AppKit external Quit (NSRunningApplication.terminate), the path the reviewer flagged.
     /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($child).terminate" \
       && echo "[proof] sent AppKit terminate to pid $child"
     wait "$child"; code=$?
-    quit_elapsed=$(/usr/bin/python3 -c "import time; print(f'{time.monotonic() - $quit_started:.2f}')")
+    quit_elapsed=$(/usr/bin/perl -e "printf '%.2f', $(now) - $quit_started")
     echo "[proof] external Quit with panel open: exit=$code after ${quit_elapsed}s (cleanup deadline 2.0s, SIGTERM failsafe 3.0s)"
   else
     echo "[proof] no panel for quit scenario"
