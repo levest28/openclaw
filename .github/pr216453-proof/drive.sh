@@ -161,7 +161,18 @@ fi
 if [[ "$label" == "after" ]]; then
   # Scenario 2: Retry while maintenance is still held keeps waiting, then Retry after release admits.
   release_maintenance
-  echo "[proof] Retry: $(ax "$child" press Retry 2>&1)"
+  r="$(ax "$child" press Retry 2>&1)"
+  echo "[proof] Retry via AX: $r"
+  if [[ "$r" != pressed* ]]; then
+    # SwiftUI hosts the buttons without AX children here; Retry is the panel's default action (Return).
+    echo "[proof] AX roles in panel: $(/usr/bin/osascript -e "tell application \"System Events\" to get role of entire contents of every window of (first process whose unix id is $child)" 2>&1 | tr -s ' ' | cut -c1-400)"
+    /usr/bin/osascript -e "tell application \"System Events\"
+      set p to first process whose unix id is $child
+      set frontmost of p to true
+      delay 0.5
+      key code 36
+    end tell" >/dev/null 2>&1 && echo "[proof] Retry: pressed Return (default action) on the panel"
+  fi
   for ((i = 0; i < 60; i++)); do
     [[ -S "$state/mac-control.sock" ]] && break
     sleep 0.5
