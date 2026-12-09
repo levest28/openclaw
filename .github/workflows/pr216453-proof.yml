@@ -64,6 +64,26 @@ jobs:
           corepack enable
           pnpm --version
 
+      - name: Capture build - let screencapture see alert panels (both sides)
+        # Shipped builds set sharingType = .none on alert panels, so screen capture omits them by
+        # design. These throwaway proof builds alone switch it to .readOnly so screenshots show
+        # the panel. Nothing else changes; the diff is saved as capture-build.diff.
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROOF_OUT"
+          for side in before after; do
+            grep -rl 'sharingType = .none' "$side/apps/macos/Sources/OpenClaw" \
+              | xargs sed -i '' 's/sharingType = \.none/sharingType = .readOnly/'
+            git -C "$side" diff --stat
+            git -C "$side" diff > "$PROOF_OUT/$side-capture-build.diff"
+            if git -C "$side" diff --name-only | grep -v '^apps/macos/Sources/OpenClaw/'; then
+              echo "capture patch touched unexpected files" >&2; exit 1
+            fi
+            if git -C "$side" diff -U0 | grep -E '^[-+][^-+]' | grep -v 'sharingType'; then
+              echo "capture patch changed more than sharingType" >&2; exit 1
+            fi
+          done
+
       - name: Install, build runtime, prepare native assets (after)
         working-directory: after
         run: |

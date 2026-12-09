@@ -64,13 +64,16 @@ app_pid() { pgrep -f "^$exe" | head -1; }
 window_titles() {
   /usr/bin/osascript -e "tell application \"System Events\" to get name of every window of (first process whose unix id is $1)" 2>/dev/null
 }
+window_count() {
+  /usr/bin/osascript -e "tell application \"System Events\" to count windows of (first process whose unix id is $1)" 2>/dev/null
+}
 window_text() {
   /usr/bin/osascript -e "tell application \"System Events\" to get value of every static text of every window of (first process whose unix id is $1)" 2>/dev/null
 }
 wait_for_window() {
   local pid="$1" limit="$2" i
   for ((i = 0; i < limit * 2; i++)); do
-    [[ -n "$(window_titles "$pid")" ]] && return 0
+    [[ "$(window_count "$pid")" =~ ^[1-9] ]] && return 0
     kill -0 "$pid" 2>/dev/null || return 1
     sleep 0.5
   done
@@ -149,7 +152,6 @@ if wait_for_window "$child" 90; then
   sleep 1
   echo "[proof] first window after ${elapsed}s: $(window_titles "$child")"
   echo "[proof] panel contents: $(ax "$child" dump 2>&1)"
-  echo "[proof] note: the panel sets sharingType = .none, so screencapture omits it by design; the AX text above is the evidence"
   shot "1-alert"
 else
   echo "[proof] no window within 90s (alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no))"
@@ -182,6 +184,8 @@ if [[ "$label" == "after" ]]; then
   else
     echo "[proof] Retry did not admit startup within 30s"
   fi
+  sleep 1
+  echo "[proof] windows after Retry: $(window_count "$child")"
   shot "2-after-retry"
   quit_app "$child"
   reap retry
@@ -193,6 +197,7 @@ if [[ "$label" == "after" ]]; then
   if wait_for_window "$child" 90; then
     sleep 1
     echo "[proof] panel open before Quit: $(ax "$child" dump 2>&1)"
+    shot "3-alert-before-quit"
     quit_started=$(now)
     # AppKit external Quit (NSRunningApplication.terminate), the path the reviewer flagged.
     /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($child).terminate" \
@@ -200,6 +205,7 @@ if [[ "$label" == "after" ]]; then
     wait "$child"; code=$?
     quit_elapsed=$(/usr/bin/perl -e "printf '%.2f', $(now) - $quit_started")
     echo "[proof] external Quit with panel open: exit=$code after ${quit_elapsed}s (cleanup deadline 2.0s, SIGTERM failsafe 3.0s)"
+    shot "3-after-quit"
   else
     echo "[proof] no panel for quit scenario"
     shot "3-no-panel"
