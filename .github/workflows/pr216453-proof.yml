@@ -1,0 +1,160 @@
+# Throwaway, fork-only proof for openclaw/openclaw#216453. Lives on a proof branch of
+# levest28/openclaw and never ships with the PR. Runs on a disposable GitHub macOS runner.
+name: pr216453-proof
+
+# workflow_dispatch needs the file on the fork's default branch, so this runs on push to its own
+# proof branch only. Edit the two refs below to re-run against a new head.
+on:
+  push:
+    branches: [proof/pr216453-v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr216453-proof
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    if: github.repository == 'levest28/openclaw'
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      AFTER_REF: 0250f8c226fcd6b02740c5bc39e88d1c25d82260 # PR head
+      BEFORE_REF: 6ee9cbdce68e476f914dd28737864335bcd46a1b # PR base (main)
+      NODE_VERSION: "24.22.1"
+      PROOF_OUT: ${{ github.workspace }}/proof-out
+    steps:
+      - name: Checkout proof tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+
+      - name: Checkout after (PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AFTER_REF }}
+          path: after
+          persist-credentials: false
+
+      - name: Checkout before (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openclaw/openclaw
+          ref: ${{ env.BEFORE_REF }}
+          path: before
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable pnpm
+        working-directory: after
+        run: |
+          corepack enable
+          pnpm --version
+
+      - name: Install, build runtime, prepare native assets (after)
+        working-directory: after
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --prefer-offline --config.engine-strict=false
+          pnpm build:ci-artifacts
+          node scripts/prepare-apple-mermaid.mjs
+
+      - name: Build app (after - unmodified)
+        working-directory: after
+        run: swift build --package-path apps/macos --build-system native --product OpenClaw
+
+      - name: Stage unmodified app (after)
+        run: |
+          set -euo pipefail
+          bash tooling/.github/pr216453-proof/stage.sh "$GITHUB_WORKSPACE/after" "$RUNNER_TEMP/after-unmodified/OpenClaw.app"
+
+      - name: Drive after unmodified (PR head, accessibility text)
+        continue-on-error: true
+        run: bash tooling/.github/pr216453-proof/drive.sh after-unmodified "$RUNNER_TEMP/after-unmodified/OpenClaw.app" "$PROOF_OUT"
+
+      - name: Apply capture-only sharingType patch (both sides)
+        # Shipped builds set sharingType = .none on alert panels, so screen capture omits them by
+        # design. These throwaway proof builds alone switch it to .readOnly so screenshots show
+        # the panel. Nothing else changes; the diff is saved as capture-build.diff.
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROOF_OUT"
+          for side in before after; do
+            git -C "$side" diff --quiet || { echo "worktree $side changed before capture patch:" >&2; git -C "$side" status --short >&2; exit 1; }
+            grep -rl 'sharingType = .none' "$side/apps/macos/Sources/OpenClaw" \
+              | xargs sed -i '' 's/sharingType = \.none/sharingType = .readOnly/'
+            git -C "$side" diff --stat
+            git -C "$side" diff > "$PROOF_OUT/$side-capture-build.diff"
+            if git -C "$side" diff --name-only | grep -v '^apps/macos/Sources/OpenClaw/'; then
+              echo "capture patch touched unexpected files" >&2; exit 1
+            fi
+            if git -C "$side" diff -U0 | grep -E '^[-+][^-+]' | grep -v 'sharingType'; then
+              echo "capture patch changed more than sharingType" >&2; exit 1
+            fi
+          done
+
+      - name: Rebuild app (after - capture)
+        working-directory: after
+        run: swift build --package-path apps/macos --build-system native --product OpenClaw
+
+      - name: Stage capture app (after)
+        run: |
+          set -euo pipefail
+          bash tooling/.github/pr216453-proof/stage.sh "$GITHUB_WORKSPACE/after" "$RUNNER_TEMP/after-capture/OpenClaw.app"
+
+      - name: Drive after capture (PR head, capture build)
+        continue-on-error: true
+        run: bash tooling/.github/pr216453-proof/drive.sh after-capture "$RUNNER_TEMP/after-capture/OpenClaw.app" "$PROOF_OUT"
+
+      - name: Install, build runtime, prepare native assets and build app (before)
+        continue-on-error: true
+        working-directory: before
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --prefer-offline --config.engine-strict=false
+          pnpm build:ci-artifacts
+          node scripts/prepare-apple-mermaid.mjs
+          swift build --package-path apps/macos --build-system native --product OpenClaw
+
+      - name: Stage capture app (before)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash tooling/.github/pr216453-proof/stage.sh "$GITHUB_WORKSPACE/before" "$RUNNER_TEMP/before/OpenClaw.app"
+
+      - name: Drive before (main, capture build)
+        continue-on-error: true
+        run: bash tooling/.github/pr216453-proof/drive.sh before "$RUNNER_TEMP/before/OpenClaw.app" "$PROOF_OUT"
+
+      - name: Record revisions
+        if: always()
+        run: |
+          mkdir -p "$PROOF_OUT"
+          {
+            echo "after=$(git -C after rev-parse HEAD)"
+            echo "before=$(git -C before rev-parse HEAD)"
+            sw_vers
+            xcodebuild -version
+          } > "$PROOF_OUT/revisions.txt"
+
+      - name: Upload proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr216453-proof
+          path: proof-out
+          if-no-files-found: warn
+          retention-days: 14
