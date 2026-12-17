@@ -6,7 +6,7 @@ name: pr216453-proof
 # proof branch only. Edit the two refs below to re-run against a new head.
 on:
   push:
-    branches: [proof/pr216453-v2]
+    branches: ['proof/**']
 
 permissions:
   contents: read
