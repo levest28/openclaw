@@ -21,7 +21,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 180
     env:
-      AFTER_REF: 0250f8c226fcd6b02740c5bc39e88d1c25d82260 # PR head
+      AFTER_REF: 50b61ec265a5ead2cfa0845fda2ffd2a061b6a1f # PR head
       BEFORE_REF: 6ee9cbdce68e476f914dd28737864335bcd46a1b # PR base (main)
       NODE_VERSION: "24.22.1"
       PROOF_OUT: ${{ github.workspace }}/proof-out
